@@ -29,7 +29,7 @@ function resize(){canvas.width=innerWidth;canvas.height=innerHeight;}
 resize(); addEventListener('resize',resize);
 const world={width:4200,height:4200};
 const roadWidth=190, block=570;
-const roads=[], houses=[], decorativeHouses=[],trees=[],traffic=[],snowflakes=[],tracks=[],streetlamps=[];
+const roads=[], houses=[], decorativeHouses=[],trees=[],traffic=[],snowflakes=[],tracks=[];
 const keys={};
 let deliveries=0,timeLeft=30,gameOver=false,currentHouse=null;
 let highscore=0;
@@ -97,23 +97,6 @@ for(let tries=0;tries<2500 && trees.length<65;tries++){
   if(trees.some(t=>Math.hypot(t.x-x,t.y-y)<t.radius+radius+25))continue;
   trees.push({x,y,radius});
 }
-// Laternen entlang der Gehsteige, aber nie mitten auf Asphalt oder Haeusern.
-for(const r of roads){
-  // Lange Hauptstrassen erhalten regelmaessige Laternen.
-  for(let along=-r.length/2+160;along<r.length/2-100;along+=340){
-    for(const side of [-1,1]){
-      const offset=side*(r.width/2+24);
-      const x=r.x+r.ux*along-r.uy*offset;
-      const y=r.y+r.uy*along+r.ux*offset;
-      if(x<30||y<30||x>world.width-30||y>world.height-30)continue;
-      if(isOnRoad(x,y,13))continue;
-      if(houses.concat(decorativeHouses).some(h=>Math.abs(x-h.x)<h.width/2+15&&Math.abs(y-h.y)<h.height/2+15))continue;
-      if(streetlamps.some(l=>Math.hypot(l.x-x,l.y-y)<70))continue;
-      streetlamps.push({x,y});
-    }
-  }
-}
-
 function nextHouse(){
   if(!houses.length){currentHouse=null;return;}
   // Neues Ziel nicht zu weit, aber auch nicht direkt am Spieler.
@@ -166,7 +149,6 @@ function collisionAt(x,y){
   for(const h of decorativeHouses)if(circleAABB(x,y,truck.radius,h))return true;
   for(const h of houses)if(circleAABB(x,y,truck.radius,h))return true;
   for(const t of trees)if(Math.hypot(x-t.x,y-t.y)<truck.radius+t.radius*.75)return true;
-  for(const l of streetlamps)if(Math.hypot(x-l.x,y-l.y)<truck.radius+5)return true;
   for(const a of traffic){const p=trafficPosition(a); if(Math.hypot(x-p.x,y-p.y)<truck.radius+15)return true;}
   return false;
 }
@@ -201,63 +183,16 @@ function update(dt){
   updateUI();
 }
 function visible(x,y,cam,pad=110){return x-cam.x>-pad&&x-cam.x<canvas.width+pad&&y-cam.y>-pad&&y-cam.y<canvas.height+pad;}
-// Schnittpunkte berechnen, damit Fahrbahnmarkierungen an Kreuzungen aufhoeren.
-function roadPaintSegments(road){
-  const cuts=[];
-  for(const other of roads){
-    if(other===road)continue;
-    const cross=road.ux*other.uy-road.uy*other.ux;
-    if(Math.abs(cross)<0.1)continue; // Parallele Strassen
-    const dx=other.x-road.x,dy=other.y-road.y;
-    const t=(dx*other.uy-dy*other.ux)/cross;
-    const u=(dx*road.uy-dy*road.ux)/cross;
-    if(Math.abs(t)>road.length/2+other.width || Math.abs(u)>other.length/2+road.width)continue;
-    const half=Math.min(220,(other.width/2+15)/Math.abs(cross));
-    cuts.push([Math.max(-road.length/2,t-half),Math.min(road.length/2,t+half)]);
-  }
-  cuts.sort((a,b)=>a[0]-b[0]);
-  const segments=[];
-  let start=-road.length/2;
-  for(const [a,b] of cuts){
-    if(a>start)segments.push([start,a]);
-    start=Math.max(start,b);
-  }
-  if(start<road.length/2)segments.push([start,road.length/2]);
-  return segments;
-}
-for(const road of roads)road.paintSegments=roadPaintSegments(road);
-
 function drawRoads(cam){
-  const visibleRoads=roads.filter(r=>visible(r.x,r.y,cam,r.length/2+250));
-  // 1. Erst alle Gehsteig-Raender, damit sich ihre Ueberlagerungen verbinden.
-  for(const r of visibleRoads){
-    ctx.save();ctx.translate(r.x-cam.x,r.y-cam.y);
-    ctx.rotate(Math.atan2(r.uy,r.ux));
-    ctx.fillStyle='#b6c5cc';
-    ctx.fillRect(-r.length/2,-r.width/2-12,r.length,r.width+24);
+  ctx.lineCap='butt';
+  roads.forEach(r=>{
+    if(!visible(r.x,r.y,cam,r.length/2+250))return;
+    ctx.save();ctx.translate(r.x-cam.x,r.y-cam.y);ctx.rotate(Math.atan2(r.uy,r.ux));
+    ctx.fillStyle='#bdc6c8';ctx.fillRect(-r.length/2,-r.width/2-10,r.length,r.width+20);
+    ctx.fillStyle='#49535b';ctx.fillRect(-r.length/2,-r.width/2,r.length,r.width);
+    ctx.strokeStyle='#e9e4c8';ctx.lineWidth=3;ctx.setLineDash([26,24]);ctx.beginPath();ctx.moveTo(-r.length/2,0);ctx.lineTo(r.length/2,0);ctx.stroke();ctx.setLineDash([]);
     ctx.restore();
-  }
-  // 2. Danach saemtlichen Asphalt in EINER Ebene zeichnen.
-  // So sind Kreuzungen durchgaengig und keine einzelnen Rechtecke sichtbar.
-  for(const r of visibleRoads){
-    ctx.save();ctx.translate(r.x-cam.x,r.y-cam.y);
-    ctx.rotate(Math.atan2(r.uy,r.ux));
-    ctx.fillStyle='#49535b';
-    ctx.fillRect(-r.length/2,-r.width/2,r.length,r.width);
-    ctx.restore();
-  }
-  // 3. Mittellinien enden vor den Kreuzungen, auch an schraegen Strassen.
-  for(const r of visibleRoads){
-    ctx.save();ctx.translate(r.x-cam.x,r.y-cam.y);
-    ctx.rotate(Math.atan2(r.uy,r.ux));
-    ctx.strokeStyle='#eadfa9';ctx.lineWidth=3;
-    ctx.setLineDash([27,25]);
-    for(const [from,to] of r.paintSegments){
-      if(to-from<10)continue;
-      ctx.beginPath();ctx.moveTo(from,0);ctx.lineTo(to,0);ctx.stroke();
-    }
-    ctx.setLineDash([]);ctx.restore();
-  }
+  });
 }
 function drawBuilding(h,cam,target=false){
   if(!visible(h.x,h.y,cam,100))return;
@@ -282,32 +217,6 @@ function drawTree(t,cam){
   ctx.fillStyle='#1d7157';ctx.beginPath();ctx.arc(x,y,t.radius,0,Math.PI*2);ctx.fill();
   ctx.fillStyle='#e0f7ee';ctx.beginPath();ctx.arc(x-4,y-5,t.radius*.55,Math.PI,Math.PI*1.78);ctx.strokeStyle='#d9f2eb';ctx.lineWidth=3;ctx.stroke();
 }
-function drawStreetlamp(l,cam){
-  if(!visible(l.x,l.y,cam,100))return;
-  const x=l.x-cam.x,y=l.y-cam.y;
-  // Weicher Schatten auf dem Schnee, von der Lichtquelle weg versetzt.
-  ctx.save();
-  ctx.fillStyle='rgba(30,48,59,.23)';
-  ctx.beginPath();ctx.moveTo(x-4,y+3);ctx.lineTo(x+52,y+35);
-  ctx.lineTo(x+60,y+34);ctx.lineTo(x+4,y-3);ctx.closePath();ctx.fill();
-  ctx.fillStyle='rgba(22,37,46,.16)';
-  ctx.beginPath();ctx.ellipse(x+56,y+35,11,5,.3,0,Math.PI*2);ctx.fill();
-  // Metallmast aus einer leicht schraegen 2.5D-Draufsicht.
-  ctx.fillStyle='#596d79';ctx.beginPath();ctx.ellipse(x,y+3,7,4,0,0,Math.PI*2);ctx.fill();
-  ctx.strokeStyle='#40525e';ctx.lineWidth=5;ctx.lineCap='round';
-  ctx.beginPath();ctx.moveTo(x,y+2);ctx.lineTo(x-7,y-25);ctx.stroke();
-  ctx.strokeStyle='#b6c5cf';ctx.lineWidth=2;
-  ctx.beginPath();ctx.moveTo(x-8,y-25);ctx.lineTo(x-1,y+1);ctx.stroke();
-  // Lampenkopf und warmes Licht auf dem Boden.
-  const glow=ctx.createRadialGradient(x-7,y-29,2,x-7,y-29,31);
-  glow.addColorStop(0,'rgba(255,227,143,.38)');
-  glow.addColorStop(1,'rgba(255,227,143,0)');
-  ctx.fillStyle=glow;ctx.beginPath();ctx.arc(x-7,y-29,31,0,Math.PI*2);ctx.fill();
-  ctx.fillStyle='#fff1b8';ctx.beginPath();ctx.roundRect(x-14,y-34,14,10,3);ctx.fill();
-  ctx.strokeStyle='#71818b';ctx.lineWidth=2;ctx.stroke();
-  ctx.restore();
-}
-
 function drawVehicle(x,y,angle,color,large=false){
   ctx.save();ctx.translate(x,y);ctx.rotate(angle);
   const k=large?1.2:1;
@@ -317,39 +226,10 @@ function drawVehicle(x,y,angle,color,large=false){
   ctx.fillStyle='#f5efd1';ctx.fillRect(17*k,-8*k,4*k,6*k);ctx.fillRect(17*k,3*k,4*k,6*k);
   ctx.restore();
 }
-// Beweglicher Schlitten-Schatten: Richtung und Laenge richten sich
-// nach den Laternen, die gerade in der Naehe des Schlittens stehen.
-function drawSleighShadows(cam){
-  const x=truck.x-cam.x,y=truck.y-cam.y;
-  // Der Schlitten wirft einen weichen Kontaktschatten auf Schnee/Asphalt.
-  ctx.save();ctx.fillStyle='rgba(17,35,49,.22)';
-  ctx.beginPath();ctx.ellipse(x+7,y+9,31,14,truck.angle,0,Math.PI*2);ctx.fill();ctx.restore();
-  for(const light of streetlamps){
-    // Laternenkopf ist in der 2.5D-Ansicht etwas oberhalb des Masts.
-    const dx=truck.x-(light.x-7),dy=truck.y-(light.y-29);
-    const distance=Math.hypot(dx,dy);
-    if(distance>280||distance<10)continue;
-    const strength=clamp((280-distance)/180,0,1);
-    const length=clamp(135-distance*.22,50,135)*strength;
-    const angle=Math.atan2(dy,dx);
-    ctx.save();ctx.translate(x,y);ctx.rotate(angle);
-    // Licht auf einer Seite erzeugt einen nach aussen gerichteten Schatten.
-    ctx.fillStyle='rgba(27,39,53,'+(0.28*strength).toFixed(3)+')';
-    ctx.beginPath();
-    ctx.moveTo(0,-14);ctx.lineTo(length,-10-strength*7);
-    ctx.quadraticCurveTo(length+17,0,length,10+strength*7);
-    ctx.lineTo(0,14);ctx.closePath();ctx.fill();
-    // Die verschwimmende Spitze vermittelt Lichtstreuung.
-    const shade=ctx.createRadialGradient(length,0,2,length,0,26);
-    shade.addColorStop(0,'rgba(27,39,53,'+(0.18*strength).toFixed(3)+')');
-    shade.addColorStop(1,'rgba(27,39,53,0)');
-    ctx.fillStyle=shade;ctx.beginPath();ctx.arc(length,0,26,0,Math.PI*2);ctx.fill();
-    ctx.restore();
-  }
-}
 function drawSleigh(cam){
   const x=truck.x-cam.x,y=truck.y-cam.y;
   ctx.save();ctx.translate(x,y);ctx.rotate(truck.angle);
+  ctx.fillStyle='rgba(28,45,62,.22)';ctx.beginPath();ctx.ellipse(7,8,33,18,0,0,6.283);ctx.fill();
   ctx.strokeStyle='#d7a94f';ctx.lineWidth=4;ctx.lineCap='round';
   for(const side of [-15,15]){ctx.beginPath();ctx.moveTo(-27,side);ctx.lineTo(26,side);ctx.quadraticCurveTo(34,side,32,side-7);ctx.stroke();}
   ctx.fillStyle='#b51f33';ctx.beginPath();ctx.roundRect(-24,-12,48,24,7);ctx.fill();
@@ -393,9 +273,7 @@ function render(){
   for(const h of decorativeHouses)drawBuilding(h,cam);
   for(const h of houses)drawBuilding(h,cam,h===currentHouse);
   for(const t of trees)drawTree(t,cam);
-  for(const lamp of streetlamps)drawStreetlamp(lamp,cam);
   for(const t of traffic){const p=trafficPosition(t);if(visible(p.x,p.y,cam,60))drawVehicle(p.x-cam.x,p.y-cam.y,Math.atan2(t.road.uy,t.road.ux)+(t.dir<0?Math.PI:0),t.color);}
-  drawSleighShadows(cam);
   drawSleigh(cam);
   for(const p of footprints){ctx.fillStyle=p.color;ctx.globalAlpha=clamp(p.life/35,0,1);ctx.fillRect(p.x-cam.x-4,p.y-cam.y-4,8,8);}ctx.globalAlpha=1;
   ctx.fillStyle='rgba(255,255,255,.9)';for(const f of snowflakes){ctx.beginPath();ctx.arc(f.x,f.y,f.size,0,Math.PI*2);ctx.fill();}
