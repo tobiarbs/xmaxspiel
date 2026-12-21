@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="de">
+<head><meta name="MSRAI_Label_c3feb43e-95d4-42a1-ae97-85d136991a95_AI_Disclosure" content="Made with AI">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Winter Gift Delivery</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#eaf3f4;font-family:Arial,sans-serif}
+#game{display:block;width:100vw;height:100vh}
+#ui{position:fixed;z-index:2;top:12px;left:15px;color:white;font-size:clamp(16px,2.1vw,25px);font-weight:800;line-height:1.6;text-shadow:1px 2px 3px #1c3444,0 0 6px #1c3444;pointer-events:none}
+#help{position:fixed;bottom:13px;left:15px;z-index:2;background:rgba(18,51,63,.7);border-radius:9px;color:white;padding:8px 12px;font-size:14px;max-width:calc(100% - 30px)}
+#error{display:none;position:fixed;z-index:4;inset:20% 8% auto;background:#fff7eb;color:#572a25;border:2px solid #a24b3b;padding:22px;border-radius:12px;white-space:pre-wrap}
+</style>
+</head><body>
+<div id="ui"><div id="score">🎁 Geschenke: 0</div><div id="timer">⏳ Zeit: 30</div><div id="highscore">🏆 Highscore: 0</div></div>
+<div id="help">WASD / Pfeiltasten: Fahren · Leertaste nahe am gelben Haus: Liefern · R nach Game Over: Neustart</div>
+<canvas id="game"></canvas><div id="error"></div>
+<script>
+window.addEventListener('error',function(e){var box=document.getElementById('error');box.style.display='block';box.textContent='JavaScript-Fehler: '+e.message+'\nZeile: '+e.lineno;});
+</script>
+<script>
+'use strict';
+// Winter Gift Delivery: komplette Ersatzdatei fuer game.js
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const ui = {score:document.getElementById('score'), timer:document.getElementById('timer'), highscore:document.getElementById('highscore')};
+function resize(){canvas.width=innerWidth;canvas.height=innerHeight;}
+resize(); addEventListener('resize',resize);
+const world={width:4200,height:4200};
+const roadWidth=190, block=570;
+const roads=[], houses=[], decorativeHouses=[],trees=[],traffic=[],snowflakes=[],tracks=[],streetlamps=[];
+const keys={};
+let deliveries=0,timeLeft=30,gameOver=false,currentHouse=null;
+let highscore=0;
+try { highscore=Number(localStorage.getItem('winterHighscore'))||0; }catch(e){}
+const truck={x:2090,y:2090,angle:0,vx:0,vy:0,radius:17};
+const rand=(a,b)=>a+Math.random()*(b-a);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function isOnRoad(x,y,pad=0){
+  return roads.some(r=>{
+    const dx=x-r.x,dy=y-r.y;
+    const along=dx*r.ux+dy*r.uy;
+    const across=-dx*r.uy+dy*r.ux;
+    return Math.abs(along)<=r.length/2+pad && Math.abs(across)<=r.width/2+pad;
+  });
+}
+function addRoad(x1,y1,x2,y2,width=roadWidth){
+  const length=Math.hypot(x2-x1,y2-y1);
+  roads.push({x:(x1+x2)/2,y:(y1+y2)/2,length,width,ux:(x2-x1)/length,uy:(y2-y1)/length});
+}
+// Dichtes Stadtgitter mit einigen kuerzeren und diagonalen Nebenwegen.
+for(let p=240;p<=world.width-240;p+=block){
+  addRoad(p,0,p,world.height);
+  addRoad(0,p,world.width,p);
+}
+addRoad(240,810,810,240,125);
+addRoad(1380,1950,1950,1380,125);
+addRoad(2520,3090,3090,2520,125);
+addRoad(3090,810,3660,1380,125);
+addRoad(240,3090,810,3660,125);
+addRoad(1950,2520,2520,2520,115);
+// Der Spieler steht am Anfang mitten auf einer Strasse.
+truck.x=1950;truck.y=1950;
+const footprints=[];
+function spotClear(x,y,w,h,margin=22){
+  if(x-w/2-margin<0||y-h/2-margin<0||x+w/2+margin>world.width||y+h/2+margin>world.height)return false;
+  // Alle vier Ecken und die Kanten pruefen, nicht nur den Mittelpunkt.
+  for(const px of [x-w/2-margin,x,x+w/2+margin])for(const py of [y-h/2-margin,y,y+h/2+margin]){
+    if(isOnRoad(px,py,0))return false;
+  }
+  const others=houses.concat(decorativeHouses);
+  for(const other of others){
+    if(Math.abs(x-other.x)<(w+other.width)/2+margin && Math.abs(y-other.y)<(h+other.height)/2+margin)return false;
+  }
+  return true;
+}
+const colors=['#e9b37c','#ebcc9e','#c6a9d4','#a9c9cf','#d59fa2'];
+// Zuerst normale Stadt-Haeuser, dann die moeglichen Lieferziele.
+function generateBuildings(count,collection,w,h){
+  let added=0;
+  for(let tries=0;tries<count*140 && added<count;tries++){
+    const x=rand(85,world.width-85),y=rand(85,world.height-85);
+    if(!spotClear(x,y,w,h,18))continue;
+    collection.push({x,y,width:w,height:h,color:colors[Math.floor(rand(0,colors.length))]});
+    added++;
+  }
+}
+generateBuildings(155,decorativeHouses,77,69);
+generateBuildings(36,houses,83,73);
+// Baume nur in freien Flaechen abseits des Asphalts und der Gebaeude.
+for(let tries=0;tries<2500 && trees.length<65;tries++){
+  const x=rand(30,world.width-30),y=rand(30,world.height-30),radius=rand(12,21);
+  if(isOnRoad(x,y,radius+15))continue;
+  if(houses.concat(decorativeHouses).some(h=>Math.abs(x-h.x)<h.width/2+radius+18 && Math.abs(y-h.y)<h.height/2+radius+18))continue;
+  if(trees.some(t=>Math.hypot(t.x-x,t.y-y)<t.radius+radius+25))continue;
+  trees.push({x,y,radius});
+}
+// Laternen entlang der Gehsteige, aber nie mitten auf Asphalt oder Haeusern.
+for(const r of roads){
+  // Lange Hauptstrassen erhalten regelmaessige Laternen.
+  for(let along=-r.length/2+160;along<r.length/2-100;along+=340){
+    for(const side of [-1,1]){
+      const offset=side*(r.width/2+24);
+      const x=r.x+r.ux*along-r.uy*offset;
+      const y=r.y+r.uy*along+r.ux*offset;
+      if(x<30||y<30||x>world.width-30||y>world.height-30)continue;
+      if(isOnRoad(x,y,13))continue;
+      if(houses.concat(decorativeHouses).some(h=>Math.abs(x-h.x)<h.width/2+15&&Math.abs(y-h.y)<h.height/2+15))continue;
+      if(streetlamps.some(l=>Math.hypot(l.x-x,l.y-y)<70))continue;
+      streetlamps.push({x,y});
+    }
+  }
+}
+
+function nextHouse(){
+  if(!houses.length){currentHouse=null;return;}
+  // Neues Ziel nicht zu weit, aber auch nicht direkt am Spieler.
+  const eligible=houses.filter(h=>h!==currentHouse && dist(h,truck)>260 && dist(h,truck)<1500);
+  const pool=eligible.length?eligible:houses.filter(h=>h!==currentHouse);
+  currentHouse=pool[Math.floor(Math.random()*pool.length)]||houses[0];
+}
+nextHouse();
+// Verkehr folgt festen Fahrbahnen und faehrt nicht quer durch Haeuser.
+for(let i=0;i<30;i++){
+  const r=roads[Math.floor(rand(0,roads.length))];
+  const direction=Math.random()<.5?-1:1;
+  const pos=rand(-r.length/2,r.length/2);
+  traffic.push({road:r,pos,dir:direction,speed:rand(1.2,2.9),lane:direction*30,color:['#285f99','#6196ae','#a5a0b0','#eac15e'][i%4]});
+}
+function trafficPosition(t){const r=t.road;return{x:r.x+r.ux*t.pos-r.uy*t.lane,y:r.y+r.uy*t.pos+r.ux*t.lane};}
+function rebuildSnow(){snowflakes.length=0;for(let i=0;i<190;i++)snowflakes.push({x:rand(0,canvas.width),y:rand(0,canvas.height),size:rand(.8,2.8),speed:rand(.6,2.8)});}
+rebuildSnow();
+addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase();keys[k]=true;
+  if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k))e.preventDefault();
+  if(k==='r'&&gameOver){location.reload();return;}
+  if(e.code==='Space'&&!e.repeat&&!gameOver&&currentHouse){
+    // Distanz bis zur Hauswand, nicht zum Hauszentrum.
+    const nx=clamp(truck.x,currentHouse.x-currentHouse.width/2,currentHouse.x+currentHouse.width/2);
+    const ny=clamp(truck.y,currentHouse.y-currentHouse.height/2,currentHouse.y+currentHouse.height/2);
+    if(Math.hypot(truck.x-nx,truck.y-ny)<95){
+      deliveries++;
+      timeLeft+=Math.max(2,10-Math.floor(deliveries/2));
+      if(deliveries>highscore){highscore=deliveries;try{localStorage.setItem('winterHighscore',String(highscore));}catch(e){}}
+      for(let i=0;i<12;i++)footprints.push({x:truck.x,y:truck.y,dx:rand(-3,3),dy:rand(-3,3),life:35,color:['#f5c842','#d32845','#62c785'][i%3]});
+      nextHouse();updateUI();
+    }
+  }
+});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false;});
+function updateUI(){
+  if(ui.score)ui.score.textContent='🎁 Geschenke: '+deliveries;
+  if(ui.timer)ui.timer.textContent='⏳ Zeit: '+Math.ceil(Math.max(0,timeLeft));
+  if(ui.highscore)ui.highscore.textContent='🏆 Highscore: '+highscore;
+}
+function circleAABB(px,py,r,h){
+  const nx=clamp(px,h.x-h.width/2,h.x+h.width/2);
+  const ny=clamp(py,h.y-h.height/2,h.y+h.height/2);
+  return Math.hypot(px-nx,py-ny)<r;
+}
+function collisionAt(x,y){
+  if(x<truck.radius||y<truck.radius||x>world.width-truck.radius||y>world.height-truck.radius)return true;
+  for(const h of decorativeHouses)if(circleAABB(x,y,truck.radius,h))return true;
+  for(const h of houses)if(circleAABB(x,y,truck.radius,h))return true;
+  for(const t of trees)if(Math.hypot(x-t.x,y-t.y)<truck.radius+t.radius*.75)return true;
+  for(const l of streetlamps)if(Math.hypot(x-l.x,y-l.y)<truck.radius+5)return true;
+  for(const a of traffic){const p=trafficPosition(a); if(Math.hypot(x-p.x,y-p.y)<truck.radius+15)return true;}
+  return false;
+}
+function update(dt){
+  if(gameOver)return;
+  timeLeft-=dt/60;
+  if(timeLeft<=0){timeLeft=0;gameOver=true;updateUI();return;}
+  const forward=(keys.w||keys.arrowup?1:0)-(keys.s||keys.arrowdown?1:0);
+  const turn=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0);
+  const speed=Math.hypot(truck.vx,truck.vy);
+  truck.angle+=turn*.053*dt*(speed>.3?1:-.2);
+  truck.vx+=Math.cos(truck.angle)*forward*.17*dt;
+  truck.vy+=Math.sin(truck.angle)*forward*.17*dt;
+  // Seitliche Bewegung langsamer abbauen: kontrollierbarer Drift.
+  const fx=Math.cos(truck.angle),fy=Math.sin(truck.angle);
+  const forwards=truck.vx*fx+truck.vy*fy,sideways=-truck.vx*fy+truck.vy*fx;
+  truck.vx=(forwards*.987*fx-sideways*.94*fy)*Math.pow(.997,dt);
+  truck.vy=(forwards*.987*fy+sideways*.94*fx)*Math.pow(.997,dt);
+  const s=Math.hypot(truck.vx,truck.vy),max=7.7;
+  if(s>max){truck.vx*=max/s;truck.vy*=max/s;}
+  const nx=truck.x+truck.vx*dt,ny=truck.y+truck.vy*dt;
+  if(!collisionAt(nx,truck.y))truck.x=nx;else truck.vx*=-.18;
+  if(!collisionAt(truck.x,ny))truck.y=ny;else truck.vy*=-.18;
+  if(speed>2 && Math.random()<.45)tracks.push({x:truck.x,y:truck.y,life:200});
+  if(tracks.length>350)tracks.splice(0,tracks.length-350);
+  for(const p of tracks)p.life-=dt;
+  for(let i=tracks.length-1;i>=0;i--)if(tracks[i].life<=0)tracks.splice(i,1);
+  for(const p of footprints){p.x+=p.dx*dt;p.y+=p.dy*dt;p.life-=dt;}
+  for(let i=footprints.length-1;i>=0;i--)if(footprints[i].life<=0)footprints.splice(i,1);
+  for(const t of traffic){t.pos+=t.speed*t.dir*dt;if(t.pos>t.road.length/2)t.pos=-t.road.length/2;if(t.pos< -t.road.length/2)t.pos=t.road.length/2;}
+  for(const f of snowflakes){f.y+=f.speed*dt;f.x+=.3*dt;if(f.y>canvas.height){f.y=-7;f.x=rand(0,canvas.width);}if(f.x>canvas.width)f.x=0;}
+  updateUI();
+}
+function visible(x,y,cam,pad=110){return x-cam.x>-pad&&x-cam.x<canvas.width+pad&&y-cam.y>-pad&&y-cam.y<canvas.height+pad;}
+// Schnittpunkte berechnen, damit Fahrbahnmarkierungen an Kreuzungen aufhoeren.
+function roadPaintSegments(road){
+  const cuts=[];
+  for(const other of roads){
+    if(other===road)continue;
+    const cross=road.ux*other.uy-road.uy*other.ux;
+    if(Math.abs(cross)<0.1)continue; // Parallele Strassen
+    const dx=other.x-road.x,dy=other.y-road.y;
+    const t=(dx*other.uy-dy*other.ux)/cross;
+    const u=(dx*road.uy-dy*road.ux)/cross;
+    if(Math.abs(t)>road.length/2+other.width || Math.abs(u)>other.length/2+road.width)continue;
+    const half=Math.min(220,(other.width/2+15)/Math.abs(cross));
+    cuts.push([Math.max(-road.length/2,t-half),Math.min(road.length/2,t+half)]);
+  }
+  cuts.sort((a,b)=>a[0]-b[0]);
+  const segments=[];
+  let start=-road.length/2;
+  for(const [a,b] of cuts){
+    if(a>start)segments.push([start,a]);
+    start=Math.max(start,b);
+  }
+  if(start<road.length/2)segments.push([start,road.length/2]);
+  return segments;
+}
+for(const road of roads)road.paintSegments=roadPaintSegments(road);
+
+function drawRoads(cam){
+  const visibleRoads=roads.filter(r=>visible(r.x,r.y,cam,r.length/2+250));
+  // 1. Erst alle Gehsteig-Raender, damit sich ihre Ueberlagerungen verbinden.
+  for(const r of visibleRoads){
+    ctx.save();ctx.translate(r.x-cam.x,r.y-cam.y);
+    ctx.rotate(Math.atan2(r.uy,r.ux));
+    ctx.fillStyle='#b6c5cc';
+    ctx.fillRect(-r.length/2,-r.width/2-12,r.length,r.width+24);
+    ctx.restore();
+  }
+  // 2. Danach saemtlichen Asphalt in EINER Ebene zeichnen.
+  // So sind Kreuzungen durchgaengig und keine einzelnen Rechtecke sichtbar.
+  for(const r of visibleRoads){
+    ctx.save();ctx.translate(r.x-cam.x,r.y-cam.y);
+    ctx.rotate(Math.atan2(r.uy,r.ux));
+    ctx.fillStyle='#49535b';
+    ctx.fillRect(-r.length/2,-r.width/2,r.length,r.width);
+    ctx.restore();
+  }
+  // 3. Mittellinien enden vor den Kreuzungen, auch an schraegen Strassen.
+  for(const r of visibleRoads){
+    ctx.save();ctx.translate(r.x-cam.x,r.y-cam.y);
+    ctx.rotate(Math.atan2(r.uy,r.ux));
+    ctx.strokeStyle='#eadfa9';ctx.lineWidth=3;
+    ctx.setLineDash([27,25]);
+    for(const [from,to] of r.paintSegments){
+      if(to-from<10)continue;
+      ctx.beginPath();ctx.moveTo(from,0);ctx.lineTo(to,0);ctx.stroke();
+    }
+    ctx.setLineDash([]);ctx.restore();
+  }
+}
+function drawBuilding(h,cam,target=false){
+  if(!visible(h.x,h.y,cam,100))return;
+  const x=h.x-cam.x,y=h.y-cam.y,w=h.width,hh=h.height;
+  ctx.fillStyle='rgba(33,52,69,.19)';ctx.fillRect(x-w/2+10,y-hh/2+13,w+8,hh+8);
+  ctx.fillStyle='#8f6359';ctx.fillRect(x-w/2,y-hh/2+9,w,hh);
+  ctx.fillStyle=target?'#f6d766':h.color;ctx.fillRect(x-w/2,y-hh/2,w,hh);
+  ctx.fillStyle=target?'#b53b45':'#8d3e45';
+  ctx.beginPath();ctx.moveTo(x-w/2-9,y-hh/2+8);ctx.lineTo(x,y-hh/2-24);ctx.lineTo(x+w/2+9,y-hh/2+8);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#f9df83';ctx.fillRect(x-w*.3,y-10,15,17);ctx.fillRect(x+w*.14,y-10,15,17);
+  ctx.fillStyle='#614238';ctx.fillRect(x-7,y+hh/2-22,14,22);
+  if(target){
+    ctx.strokeStyle='#ffe65c';ctx.lineWidth=4;ctx.strokeRect(x-w/2-8,y-hh/2-31,w+16,hh+45);
+    ctx.fillStyle='#ffed72';ctx.font='bold 21px Arial';ctx.textAlign='center';ctx.fillText('🎁',x,y-hh/2-40);
+  }
+}
+function drawTree(t,cam){
+  if(!visible(t.x,t.y,cam,50))return;
+  const x=t.x-cam.x,y=t.y-cam.y;
+  ctx.fillStyle='rgba(26,61,64,.2)';ctx.beginPath();ctx.ellipse(x+8,y+10,t.radius,8,0,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#775141';ctx.fillRect(x-3,y,6,13);
+  ctx.fillStyle='#1d7157';ctx.beginPath();ctx.arc(x,y,t.radius,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#e0f7ee';ctx.beginPath();ctx.arc(x-4,y-5,t.radius*.55,Math.PI,Math.PI*1.78);ctx.strokeStyle='#d9f2eb';ctx.lineWidth=3;ctx.stroke();
+}
+function drawStreetlamp(l,cam){
+  if(!visible(l.x,l.y,cam,100))return;
+  const x=l.x-cam.x,y=l.y-cam.y;
+  // Weicher Schatten auf dem Schnee, von der Lichtquelle weg versetzt.
+  ctx.save();
+  ctx.fillStyle='rgba(30,48,59,.23)';
+  ctx.beginPath();ctx.moveTo(x-4,y+3);ctx.lineTo(x+52,y+35);
+  ctx.lineTo(x+60,y+34);ctx.lineTo(x+4,y-3);ctx.closePath();ctx.fill();
+  ctx.fillStyle='rgba(22,37,46,.16)';
+  ctx.beginPath();ctx.ellipse(x+56,y+35,11,5,.3,0,Math.PI*2);ctx.fill();
+  // Metallmast aus einer leicht schraegen 2.5D-Draufsicht.
+  ctx.fillStyle='#596d79';ctx.beginPath();ctx.ellipse(x,y+3,7,4,0,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle='#40525e';ctx.lineWidth=5;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(x,y+2);ctx.lineTo(x-7,y-25);ctx.stroke();
+  ctx.strokeStyle='#b6c5cf';ctx.lineWidth=2;
+  ctx.beginPath();ctx.moveTo(x-8,y-25);ctx.lineTo(x-1,y+1);ctx.stroke();
+  // Lampenkopf und warmes Licht auf dem Boden.
+  const glow=ctx.createRadialGradient(x-7,y-29,2,x-7,y-29,31);
+  glow.addColorStop(0,'rgba(255,227,143,.38)');
+  glow.addColorStop(1,'rgba(255,227,143,0)');
+  ctx.fillStyle=glow;ctx.beginPath();ctx.arc(x-7,y-29,31,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#fff1b8';ctx.beginPath();ctx.roundRect(x-14,y-34,14,10,3);ctx.fill();
+  ctx.strokeStyle='#71818b';ctx.lineWidth=2;ctx.stroke();
+  ctx.restore();
+}
+
+function drawVehicle(x,y,angle,color,large=false){
+  ctx.save();ctx.translate(x,y);ctx.rotate(angle);
+  const k=large?1.2:1;
+  ctx.fillStyle='rgba(0,0,0,.2)';ctx.fillRect(-22*k+5,-12*k+6,44*k,25*k);
+  ctx.fillStyle=color;ctx.fillRect(-20*k,-12*k,40*k,24*k);
+  ctx.fillStyle='#b6dfe9';ctx.fillRect(4*k,-9*k,9*k,18*k);
+  ctx.fillStyle='#f5efd1';ctx.fillRect(17*k,-8*k,4*k,6*k);ctx.fillRect(17*k,3*k,4*k,6*k);
+  ctx.restore();
+}
+// Beweglicher Schlitten-Schatten: Richtung und Laenge richten sich
+// nach den Laternen, die gerade in der Naehe des Schlittens stehen.
+function drawSleighShadows(cam){
+  const x=truck.x-cam.x,y=truck.y-cam.y;
+  // Der Schlitten wirft einen weichen Kontaktschatten auf Schnee/Asphalt.
+  ctx.save();ctx.fillStyle='rgba(17,35,49,.22)';
+  ctx.beginPath();ctx.ellipse(x+7,y+9,31,14,truck.angle,0,Math.PI*2);ctx.fill();ctx.restore();
+  for(const light of streetlamps){
+    // Laternenkopf ist in der 2.5D-Ansicht etwas oberhalb des Masts.
+    const dx=truck.x-(light.x-7),dy=truck.y-(light.y-29);
+    const distance=Math.hypot(dx,dy);
+    if(distance>280||distance<10)continue;
+    const strength=clamp((280-distance)/180,0,1);
+    const length=clamp(135-distance*.22,50,135)*strength;
+    const angle=Math.atan2(dy,dx);
+    ctx.save();ctx.translate(x,y);ctx.rotate(angle);
+    // Licht auf einer Seite erzeugt einen nach aussen gerichteten Schatten.
+    ctx.fillStyle='rgba(27,39,53,'+(0.28*strength).toFixed(3)+')';
+    ctx.beginPath();
+    ctx.moveTo(0,-14);ctx.lineTo(length,-10-strength*7);
+    ctx.quadraticCurveTo(length+17,0,length,10+strength*7);
+    ctx.lineTo(0,14);ctx.closePath();ctx.fill();
+    // Die verschwimmende Spitze vermittelt Lichtstreuung.
+    const shade=ctx.createRadialGradient(length,0,2,length,0,26);
+    shade.addColorStop(0,'rgba(27,39,53,'+(0.18*strength).toFixed(3)+')');
+    shade.addColorStop(1,'rgba(27,39,53,0)');
+    ctx.fillStyle=shade;ctx.beginPath();ctx.arc(length,0,26,0,Math.PI*2);ctx.fill();
+    ctx.restore();
+  }
+}
+function drawSleigh(cam){
+  const x=truck.x-cam.x,y=truck.y-cam.y;
+  ctx.save();ctx.translate(x,y);ctx.rotate(truck.angle);
+  ctx.strokeStyle='#d7a94f';ctx.lineWidth=4;ctx.lineCap='round';
+  for(const side of [-15,15]){ctx.beginPath();ctx.moveTo(-27,side);ctx.lineTo(26,side);ctx.quadraticCurveTo(34,side,32,side-7);ctx.stroke();}
+  ctx.fillStyle='#b51f33';ctx.beginPath();ctx.roundRect(-24,-12,48,24,7);ctx.fill();
+  ctx.strokeStyle='#f8d36f';ctx.lineWidth=3;ctx.stroke();
+  ctx.fillStyle='#f4e4ae';ctx.fillRect(10,-8,9,16);
+  ctx.fillStyle='#2da96c';ctx.fillRect(-17,-8,13,12);ctx.fillStyle='#e5c35a';ctx.fillRect(-11,-8,3,12);
+  ctx.fillStyle='#f8ca48';ctx.fillRect(-3,0,11,9);ctx.fillStyle='#fff1b9';ctx.fillRect(2,0,2,9);
+  ctx.restore();
+}
+function drawMinimap(){
+  const size=Math.min(166,canvas.width*.3,canvas.height*.3),x=canvas.width-size-17,y=canvas.height-size-17;
+  ctx.fillStyle='rgba(17,45,57,.8)';ctx.fillRect(x-5,y-5,size+10,size+10);
+  ctx.fillStyle='#dcebf0';ctx.fillRect(x,y,size,size);
+  ctx.strokeStyle='#7b929f';ctx.lineWidth=2;
+  for(const r of roads){ctx.beginPath();ctx.moveTo(x+(r.x-r.ux*r.length/2)/world.width*size,y+(r.y-r.uy*r.length/2)/world.height*size);ctx.lineTo(x+(r.x+r.ux*r.length/2)/world.width*size,y+(r.y+r.uy*r.length/2)/world.height*size);ctx.stroke();}
+  if(currentHouse){ctx.fillStyle='#e4a609';ctx.beginPath();ctx.arc(x+currentHouse.x/world.width*size,y+currentHouse.y/world.height*size,4,0,6.283);ctx.fill();}
+  ctx.fillStyle='#d72442';ctx.beginPath();ctx.arc(x+truck.x/world.width*size,y+truck.y/world.height*size,4,0,6.283);ctx.fill();
+}
+function drawArrow(){
+  if(!currentHouse)return;
+  const angle=Math.atan2(currentHouse.y-truck.y,currentHouse.x-truck.x);
+  const x=canvas.width-70,y=72;
+  ctx.save();ctx.translate(x,y);ctx.rotate(angle);ctx.fillStyle='#faca26';ctx.strokeStyle='#695328';ctx.lineWidth=2;
+  ctx.beginPath();ctx.moveTo(29,0);ctx.lineTo(-17,-14);ctx.lineTo(-11,0);ctx.lineTo(-17,14);ctx.closePath();ctx.fill();ctx.stroke();ctx.restore();
+  ctx.fillStyle='#263743';ctx.textAlign='right';ctx.font='bold 15px Arial';ctx.fillText(Math.round(dist(truck,currentHouse))+' m',canvas.width-27,115);
+}
+function drawGameOver(){
+  if(!gameOver)return;
+  ctx.fillStyle='rgba(13,29,44,.8)';ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle='#fff';ctx.textAlign='center';
+  ctx.font='bold '+Math.min(55,canvas.width/8)+'px Arial';ctx.fillText('GAME OVER',canvas.width/2,canvas.height/2-60);
+  ctx.font='bold 23px Arial';ctx.fillText('Geschenke: '+deliveries,canvas.width/2,canvas.height/2);
+  ctx.fillText('Highscore: '+highscore,canvas.width/2,canvas.height/2+38);
+  ctx.font='19px Arial';ctx.fillText('R drücken zum Neustart',canvas.width/2,canvas.height/2+86);
+}
+function render(){
+  const cam={x:truck.x-canvas.width/2,y:truck.y-canvas.height/2};
+  ctx.fillStyle='#eaf3f4';ctx.fillRect(0,0,canvas.width,canvas.height);
+  drawRoads(cam);
+  for(const p of tracks){if(!visible(p.x,p.y,cam))continue;ctx.fillStyle=`rgba(65,95,110,${.13*p.life/200})`;ctx.fillRect(p.x-cam.x-2,p.y-cam.y-2,4,4);}
+  for(const h of decorativeHouses)drawBuilding(h,cam);
+  for(const h of houses)drawBuilding(h,cam,h===currentHouse);
+  for(const t of trees)drawTree(t,cam);
+  for(const lamp of streetlamps)drawStreetlamp(lamp,cam);
+  for(const t of traffic){const p=trafficPosition(t);if(visible(p.x,p.y,cam,60))drawVehicle(p.x-cam.x,p.y-cam.y,Math.atan2(t.road.uy,t.road.ux)+(t.dir<0?Math.PI:0),t.color);}
+  drawSleighShadows(cam);
+  drawSleigh(cam);
+  for(const p of footprints){ctx.fillStyle=p.color;ctx.globalAlpha=clamp(p.life/35,0,1);ctx.fillRect(p.x-cam.x-4,p.y-cam.y-4,8,8);}ctx.globalAlpha=1;
+  ctx.fillStyle='rgba(255,255,255,.9)';for(const f of snowflakes){ctx.beginPath();ctx.arc(f.x,f.y,f.size,0,Math.PI*2);ctx.fill();}
+  drawArrow();drawMinimap();drawGameOver();
+}
+let last=performance.now();
+function loop(now){const dt=Math.min(2,(now-last)/16.6667||1);last=now;update(dt);render();requestAnimationFrame(loop);}
+updateUI();requestAnimationFrame(loop);
+
+</script>
+</body></html>
